@@ -129,7 +129,8 @@ func (r *RawQuery[T]) All(ctx context.Context) ([]T, error) {
 
 // First runs the statement and returns the first row, or ErrNotFound.
 func (r *RawQuery[T]) First(ctx context.Context) (*T, error) {
-	rows, err := r.rows(ctx)
+	// The statement may have no LIMIT, and a Reader would hold every row of it.
+	rows, err := r.rows(exec.Streaming(ctx))
 	if err != nil {
 		return nil, err
 	}

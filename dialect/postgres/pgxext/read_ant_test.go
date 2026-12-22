@@ -3,6 +3,7 @@ package pgxext_test
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -155,4 +156,39 @@ func TestInterceptorsSeeAReadThroughPgx(t *testing.T) {
 	require.Equal(t, []error{nil}, seen.errs)
 	require.Positive(t, seen.durations[0])
 	require.LessOrEqual(t, seen.durations[0], took)
+}
+
+// Raw's First reads the row it returns and holds no others, however many the
+// statement has, on the root context and in a transaction (#629).
+func TestRawFirstHoldsOneRow(t *testing.T) {
+	db, _ := open(t, 50_000)
+	ctx := t.Context()
+
+	first := func(h ant.Handle) {
+		found, err := ant.Raw[person](h, "SELECT * FROM people ORDER BY id").First(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1000, found.ID)
+	}
+
+	// The server encodes its rows once, and the buffer of a result over 1 MB is
+	// not kept, so every First after this one allocates the same.
+	first(db)
+
+	allocated := func(h ant.Handle) uint64 {
+		var before, after runtime.MemStats
+
+		runtime.ReadMemStats(&before)
+		first(h)
+		runtime.ReadMemStats(&after)
+
+		return after.TotalAlloc - before.TotalAlloc
+	}
+
+	require.Less(t, allocated(db), uint64(1<<20))
+
+	require.NoError(t, db.Tx(ctx, func(tx *people) error {
+		require.Less(t, allocated(tx), uint64(1<<20))
+
+		return nil
+	}))
 }
